@@ -1,6 +1,6 @@
 """Command line entry point.
 
-    python -m studypath "Plan my Spring 2027 semester, 15-18 credits, no classes before 10:00"
+    python -m studypath --student s1001 "Plan my Spring 2027 semester, 15-18 credits, no classes before 10:00"
     python -m studypath --check-data
     python -m studypath --student s1001 --tool check_prerequisites --args '{"student_id": "s1001", "course_code": "CSS 320"}'
 """
@@ -10,12 +10,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 
-from .config import load_env
-from .constraints import ConstraintError, InvalidGoalError, extract_constraints
+from .agent import run_agent
+from .config import RUNS_DIR, load_env
 from .data import DataError, load_dataset
 from .llm import AnthropicClient, LLMError
 from .tools import Toolbox, ToolError
+from .trace import Trace
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check-data", action="store_true", help="validate the mock data files and exit")
     parser.add_argument("--tool", metavar="NAME", help="run one tool directly, without the model")
     parser.add_argument("--args", default="{}", metavar="JSON", help="arguments for --tool as a JSON object")
-    parser.add_argument("--student", default="s1001", metavar="ID", help="student for --tool (default: s1001)")
+    parser.add_argument("--student", default="s1001", metavar="ID", help="student to plan for (default: s1001)")
     args = parser.parse_args(argv)
 
     try:
@@ -52,17 +54,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.goal is None:
         parser.error("a goal is required (or use --check-data or --tool)")
 
+    if args.student not in dataset.students:
+        # Checked before the id becomes part of the trace file name.
+        print(f"Error: unknown student {args.student!r}", file=sys.stderr)
+        return 2
     load_env()
     try:
-        constraints = extract_constraints(args.goal, AnthropicClient())
-    except InvalidGoalError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 2
-    except (LLMError, ConstraintError) as e:
+        llm = AnthropicClient()
+    except LLMError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
-    print(json.dumps(constraints.to_dict(), indent=2))
-    return 0
+    trace = Trace(RUNS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}-{args.student}.jsonl")
+    result = run_agent(args.goal, args.student, dataset, llm, trace=trace)
+    print(result.answer)
+    print(f"\n[status: {result.status}, stop reason: {result.stop_reason}, steps: {result.state.steps}, "
+          f"tool calls: {result.state.tool_calls}, trace: {trace.path.relative_to(RUNS_DIR.parent)}]")
+    return {"completed": 0, "unverified": 3, "partial": 3}.get(result.status, 1)
 
 
 if __name__ == "__main__":

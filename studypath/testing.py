@@ -14,7 +14,8 @@ class ScriptedLLM:
         self.calls: list[dict] = []
 
     def complete(self, messages, *, system=None, tools=None, json_schema=None) -> LLMResponse:
-        self.calls.append({"messages": messages, "system": system, "tools": tools, "json_schema": json_schema})
+        # A copy: the caller appends to the same list after this call returns.
+        self.calls.append({"messages": list(messages), "system": system, "tools": tools, "json_schema": json_schema})
         if not self._answers:
             raise AssertionError("ScriptedLLM was called more times than it has answers")
         answer = self._answers.pop(0)

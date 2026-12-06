@@ -2,7 +2,7 @@
 
 Autonomous academic planning agent — see [reports/proposal.md](../reports/proposal.md) for the full design.
 
-## Status (Week 12)
+## Status (Week 14)
 
 Working now:
 
@@ -11,8 +11,10 @@ Working now:
 - Constraint extraction: a goal in plain language → validated JSON constraints (`studypath/constraints.py`).
 - Seven read-only tools with strict argument validation (`studypath/tools.py`).
 - Deterministic checks for prerequisites, time conflicts and complete plans (`studypath/planning.py`).
+- The agent loop (`studypath/agent.py`): the model calls the tools, with explicit state, limits, stop reasons and an outcome check.
+- An execution trace for every run, written to `runs/` as JSON Lines (`studypath/trace.py`).
 
-Not built yet: tool calling through the model, trace logging, the agent loop, write tools with approval (Weeks 13–15).
+Not built yet: write tools with human approval, prompt-injection tests, evaluation with the real model (Weeks 15–16).
 
 ## Setup
 
@@ -28,10 +30,10 @@ cp .env.example .env   # then put your API key into .env
 
 ```bash
 .venv/bin/python -m studypath --check-data
-.venv/bin/python -m studypath "Plan my Spring 2027 semester: 15-18 credits, no classes before 10:00, I want Machine Learning"
+.venv/bin/python -m studypath --student s1001 "Plan my Spring 2027 semester: 15-18 credits, no classes before 10:00, I want Machine Learning"
 ```
 
-The second command calls the model and prints the extracted constraints as JSON.
+The second command runs the agent with the real model. It prints the answer, the status (`completed`, `unverified`, `partial` or `failed`), the stop reason and the path of the trace file.
 
 Run one tool without the model (no API key needed):
 
@@ -58,5 +60,7 @@ Tests use a scripted fake model and a stubbed SDK client, so they need no API ke
 | `constraints.py` | Prompt, JSON schema, validation, `extract_constraints` |
 | `planning.py` | Progress, prerequisites, conflicts, plan check |
 | `tools.py` | `Toolbox`: tool definitions, argument validation, access limit |
+| `agent.py` | Agent loop, state, limits, outcome check |
+| `trace.py` | Execution trace (JSON Lines, secrets redacted) |
 | `testing.py` | `ScriptedLLM` fake model for tests |
 | `__main__.py` | Command line entry point |

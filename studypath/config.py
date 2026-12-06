@@ -20,6 +20,13 @@ MAX_GOAL_CHARS = 2000
 # Sanity bound for "credits per semester" in a user request.
 MAX_CREDITS = 30
 
+# Agent loop limits. A run stops when it reaches one of them.
+MAX_STEPS = 12        # model calls in the tool loop
+MAX_TOOL_CALLS = 30   # tool calls in one run
+MAX_TOOL_ERRORS = 3   # failed tool calls in a row
+
+RUNS_DIR = PROJECT_ROOT / "runs"
+
 
 def load_env(path: Path | None = None) -> None:
     """Read KEY=VALUE lines from .env into os.environ.

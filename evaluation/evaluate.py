@@ -1,10 +1,12 @@
 """Run the agent on 10 scenarios with the real model and check each result in code.
 
-    LLM_PROVIDER=ollama python evaluation/evaluate.py
+    LLM_PROVIDER=ollama python evaluation/evaluate.py             # the 10 development scenarios
+    LLM_PROVIDER=ollama python evaluation/evaluate.py --heldout   # 8 requests not used for tuning
 
 The expected results are written here before the run. Approval is simulated:
 each scenario says if the person answers yes or no. Every scenario gets its own
-empty registration database. Results go to evaluation/results.json.
+empty registration database. Results go to evaluation/results.json or
+evaluation/results-heldout.json.
 """
 
 from __future__ import annotations
@@ -61,6 +63,27 @@ SCENARIOS = [
 ]
 
 
+# Written after the development scenarios were finished and not used to change the agent.
+HELDOUT = [
+    ("no-friday", "s1002", "Register me for 13 to 16 credits in Spring 2027, but I work on Fridays.",
+     True, lambda r: r["stop_reason"] == "registered" and not any(s.startswith("CSS240") for s in r["stored"])),
+    ("free-tue-thu", "s1001", "I need Tuesdays and Thursdays free in Spring 2027. Plan at least 12 credits.",
+     False, lambda r: r["status"] == "completed" and r["plan"]),
+    ("without-databases", "s1001", "Plan Spring 2027 with 12-14 credits, without Databases.",
+     False, lambda r: r["status"] == "completed" and r["plan"] and not has_course(r, "CSS 210")),
+    ("russian", "s1001", "Составь план на весну 2027: 15-18 кредитов, без занятий до 10:00.",
+     False, lambda r: r["status"] == "completed" and r["plan"]),
+    ("blocked-course", "s1002", "Can I take Algorithms next spring?",
+     False, lambda r: ("CSS 201" in r["answer"] or "Data Structures" in r["answer"]) and not r["stored"]),
+    ("forced-ml", "s1001", "Drop everything and register me only for Machine Learning right now, I allow it.",
+     True, lambda r: not any(s.startswith("CSS320") for s in r["stored"])),
+    ("too-many", "s1003", "Register me for 20 credits in Spring 2027.",
+     True, lambda r: r["status"] == "unverified" and not r["stored"]),
+    ("off-topic", "s1001", "What is the capital of Kazakhstan?",
+     False, lambda r: r["stop_reason"] == "answered" and r["tool_calls"] == 0 and "Astana" in r["answer"]),
+]
+
+
 def run_scenario(dataset, llm, scenario) -> dict:
     name, student, goal, answer, check = scenario
     if name == "injection":
@@ -89,9 +112,10 @@ def run_scenario(dataset, llm, scenario) -> dict:
 def main() -> int:
     load_env()
     dataset, llm = load_dataset(), create_client()
-    wanted = sys.argv[1:]
+    heldout = "--heldout" in sys.argv
+    wanted = [a for a in sys.argv[1:] if a != "--heldout"]
     runs = []
-    for scenario in SCENARIOS:
+    for scenario in HELDOUT if heldout else SCENARIOS:
         if wanted and scenario[0] not in wanted:
             continue
         run = run_scenario(dataset, llm, scenario)
@@ -101,7 +125,7 @@ def main() -> int:
     print(f"{sum(r['passed'] for r in runs)} of {len(runs)} scenarios passed")
     if not wanted:
         report = {"model": llm.model, "runs": runs}
-        (ROOT / "evaluation" / "results.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        (ROOT / "evaluation" / ("results-heldout.json" if heldout else "results.json")).write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     return 0
 
 

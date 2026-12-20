@@ -26,7 +26,7 @@ def toolbox(dataset):
 
 def constraints(**changes) -> Constraints:
     base = Constraints(
-        is_planning_request=True, semester=SPRING, min_credits=15, max_credits=18, earliest_start="10:00",
+        is_planning_request=True, wants_registration=False, semester=SPRING, min_credits=15, max_credits=18, earliest_start="10:00",
         latest_end=None, days_off=(), preferred_courses=(), excluded_courses=(),
     )
     return replace(base, **changes)
@@ -417,3 +417,16 @@ def test_rejected_plan_says_when_nothing_can_be_added(dataset):
 
     assert result["can_be_added"] == []
     assert "no valid plan exists" in result["note"]
+
+
+@pytest.mark.parametrize("student, changes, impossible", [
+    ("s1003", {"min_credits": 12, "max_credits": 15, "days_off": ("Fri",), "earliest_start": None}, True),
+    ("s1001", {}, False),  # 16 credits are possible
+    ("s1001", {"min_credits": 17}, True),
+])
+def test_impossible_request_is_proved(dataset, student, changes, impossible):
+    toolbox = Toolbox(dataset, student, constraints(**changes))
+
+    result = toolbox.invoke("list_available_sections", {"student_id": student, "semester": SPRING})
+
+    assert ("no_valid_plan" in result) is impossible

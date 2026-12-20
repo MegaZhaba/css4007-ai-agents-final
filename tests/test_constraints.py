@@ -19,7 +19,7 @@ GOAL = "Plan my Spring 2027 semester: 15-18 credits, no classes before 10:00, I 
 def answer(**changes) -> dict:
     """A valid model answer for GOAL, with optional field overrides."""
     base = {
-        "is_planning_request": True,
+        "is_planning_request": True, "wants_registration": False,
         "semester": "Spring 2027",
         "min_credits": 15,
         "max_credits": 18,

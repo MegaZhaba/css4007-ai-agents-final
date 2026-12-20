@@ -44,10 +44,11 @@ def store(tmp_path):
     return RegistrationStore(tmp_path / "state" / "registrations.db")
 
 
-def constraints_answer():
+def constraints_answer(**changes):
     return json.dumps({
-        "is_planning_request": True, "semester": SPRING, "min_credits": 15, "max_credits": 18,
+        "is_planning_request": True, "wants_registration": False, "semester": SPRING, "min_credits": 15, "max_credits": 18,
         "earliest_start": None, "latest_end": None, "days_off": [], "preferred_courses": [], "excluded_courses": [],
+        **changes,
     })
 
 
@@ -198,6 +199,27 @@ def test_full_run_plan_approve_register_verify(dataset, store):
     assert result.state.registered == store.sections("s1001", SPRING) == sorted(GOOD_PLAN)
     approval = next(e for e in trace.events if e["event"] == "approval")
     assert approval["approved"] is True and "CSS202-A" in approval["summary"]
+
+
+def test_agent_is_reminded_of_a_forgotten_registration(dataset, store):
+    llm = ScriptedLLM(constraints_answer(wants_registration=True), call("validate_plan", PLAN_ARGS),
+                      "Here is your plan. Shall I register you?", call("register_sections", PLAN_ARGS), "Registered.")
+
+    result = run_agent(GOAL, "s1001", dataset, llm, store=store, approve=Person(True))
+
+    assert (result.status, result.stop_reason) == ("completed", "registered")
+    reminder = llm.calls[3]["messages"][-1]["content"]
+    assert "asked to be registered" in reminder and all(s in reminder for s in GOOD_PLAN)
+
+
+def test_registration_that_was_not_made_is_not_a_success(dataset, store):
+    llm = ScriptedLLM(constraints_answer(wants_registration=True), call("validate_plan", PLAN_ARGS), *["Done!"] * 3)
+
+    result = run_agent(GOAL, "s1001", dataset, llm, store=store, approve=Person(True))
+
+    assert (result.status, result.stop_reason) == ("partial", "not_registered")
+    assert "you are not registered" in result.answer
+    assert store.sections("s1001", SPRING) == []
 
 
 def test_declined_approval_stops_the_run(dataset, store):

@@ -8,7 +8,7 @@ outcome before it reports success:
               passed validate_plan (or a registration that was verified).
 - unverified: the model finished, but no plan passed validate_plan.
 - partial:    a limit stopped the run before the model finished, or the student
-              did not approve the registration.
+              asked for a registration that was not made or not approved.
 - failed:     the model, the input or the tools failed.
 """
 
@@ -73,6 +73,7 @@ class AgentState:
     tool_errors_in_a_row: int = 0
     replans: int = 0
     last_plan_check: dict | None = None
+    no_valid_plan: str = ""  # the reason, if the tools proved that no plan is possible
     valid_plan: list[str] = field(default_factory=list)  # section ids of the last plan that validate_plan accepted
     registered: list[str] = field(default_factory=list)  # confirmed by register_sections
     errors: list[str] = field(default_factory=list)
@@ -158,9 +159,9 @@ def run_agent(
         messages.append({"role": "assistant", "content": _assistant_content(response)})
 
         if not response.tool_calls:
-            if state.constraints.is_planning_request and not state.valid_plan and state.replans < limits.max_replans:
+            reason = _unfinished(state, can_register=store is not None and approve is not None)
+            if reason and state.replans < limits.max_replans:
                 state.replans += 1
-                reason = _replan_message(state)
                 trace.log("replan", step=state.steps, number=state.replans, reason=reason)
                 messages.append({"role": "user", "content": reason})
                 continue
@@ -185,6 +186,8 @@ def run_agent(
                     # A "no" ends the run, so the model cannot ask again and again.
                     return finish("partial", "approval_declined", "You did not approve the registration, so it was not made.")
                 if state.tool_errors_in_a_row > limits.max_tool_errors:
+                    if state.no_valid_plan:
+                        return _verify(state, "", finish)
                     return finish("failed", "repeated_tool_errors",
                                   "Stopped: the tools failed again and again. Please try a different request.")
                 results.append(_tool_result(call.id, {"error": e.code, "message": str(e)}, is_error=True))
@@ -195,6 +198,8 @@ def run_agent(
                 state.last_plan_check = output
                 if output["ok"]:
                     state.valid_plan = list(call.arguments["section_ids"])
+            elif call.name == "list_available_sections":
+                state.no_valid_plan = output.get("no_valid_plan", "")
             elif call.name == "register_sections":
                 state.registered = output["registered"]
                 state.calls_done.clear()  # seats and registrations changed, so reading again is useful
@@ -212,13 +217,23 @@ def _verify(state: AgentState, answer: str, finish) -> AgentResult:
         return finish("completed", "registered", answer)
     if not state.constraints.is_planning_request:
         return finish("completed", "answered", answer)
+    if state.valid_plan and state.constraints.wants_registration:
+        return finish("partial", "not_registered", f"{answer}\n\nThe plan is valid, but you are not registered.")
     if state.valid_plan:
         return finish("completed", "plan_validated", answer)
-    return finish("unverified", "no_valid_plan", answer)
+    # The proved reason comes first, because the model does not always explain it.
+    return finish("unverified", "no_valid_plan", f"{state.no_valid_plan}\n\n{answer}".strip())
 
 
-def _replan_message(state: AgentState) -> str:
-    """Tell the model why its answer is not accepted as a finished plan."""
+def _unfinished(state: AgentState, *, can_register: bool) -> str:
+    """What is still missing when the model stops, or "" if nothing is."""
+    if not state.constraints.is_planning_request or state.no_valid_plan:
+        return ""
+    if state.valid_plan:
+        if not (state.constraints.wants_registration and can_register) or state.registered:
+            return ""
+        return (f"[Application check] The student asked to be registered. Call register_sections now with exactly "
+                f"these sections: {', '.join(state.valid_plan)}. The application asks the student for approval.")
     if state.last_plan_check is None:
         problem = "No plan was checked with validate_plan."
     else:

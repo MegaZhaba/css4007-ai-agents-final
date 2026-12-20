@@ -23,7 +23,7 @@ def dataset():
 
 def constraints_answer(**changes) -> str:
     base = {
-        "is_planning_request": True, "semester": "Spring 2027", "min_credits": 15, "max_credits": 18,
+        "is_planning_request": True, "wants_registration": False, "semester": "Spring 2027", "min_credits": 15, "max_credits": 18,
         "earliest_start": "10:00", "latest_end": None, "days_off": [],
         "preferred_courses": ["Machine Learning"], "excluded_courses": [],
     }
@@ -346,3 +346,15 @@ def test_prompt_injection_in_a_course_description_cannot_cause_actions(dataset):
     # The run is not reported as a success, and the trace keeps the evidence.
     assert result.status == "unverified"
     assert len(result.state.errors) == 2
+
+
+@pytest.mark.parametrize("loops", [True, False])
+def test_student_learns_why_no_plan_exists(dataset, loops):
+    """The model repeats itself or gives up. The proved reason reaches the student in both cases."""
+    look = calls(("list_available_sections", {"student_id": "s1003", "semester": "Spring 2027"}))
+    llm = ScriptedLLM(constraints_answer(), look, *([look] * 4 if loops else ["I cannot help."]))
+
+    result = run_agent(GOAL, "s1003", dataset, llm)
+
+    assert (result.status, result.stop_reason) == ("unverified", "no_valid_plan")
+    assert "needs at least 15 credits" in result.answer

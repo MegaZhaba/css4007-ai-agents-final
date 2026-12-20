@@ -264,6 +264,15 @@ class Toolbox:
             reason = (f"the student must pass {', '.join(missing)} in an earlier semester" if missing
                       else "already passed, full, not offered, or outside the student's constraints")
             result.setdefault("wanted_but_not_available", []).append({"course": code, "reason": reason})
+        program = self._ds.programs[student["program"]]
+        needed = max(program["min_credits_per_semester"], (self._constraints and self._constraints.min_credits) or 0)
+        # All available courses together, conflicts ignored: no plan can have more credits than this.
+        most = sum({s["course"]: s["credits"] for s in found}.values())
+        if most < needed:
+            result["no_valid_plan"] = (
+                f"No valid plan exists for {args.semester}: a plan needs at least {needed} credits, but all courses "
+                f"that the student may take under these constraints have {most} credits together."
+            )
         return result
 
     def _check_prerequisites(self, args: PrerequisiteArgs) -> dict:

@@ -253,7 +253,8 @@ def test_resolve_course_accepts_code_or_title(dataset):
         ("search_courses", {"season": "Winter"}),
         ("search_courses", {"query": "x" * 101}),
         ("search_courses", {"tags": "ai"}),
-        ("get_course_sections", {"course_code": "CSS320", "semester": SPRING}),
+        ("get_course_sections", {"course_code": "Machine Learning", "semester": SPRING}),
+        ("get_course_sections", {"course_code": "css 320", "semester": SPRING}),
         ("get_course_sections", {"course_code": "CSS 320", "semester": "next spring"}),
         ("check_schedule_conflicts", {"section_ids": []}),
         ("check_schedule_conflicts", {"section_ids": ["CSS320-A"] * 11}),
@@ -321,7 +322,7 @@ def test_definitions_describe_every_tool(toolbox):
 
     assert set(definitions) == {
         "get_student_record", "get_degree_requirements", "search_courses", "get_course_sections",
-        "check_prerequisites", "check_schedule_conflicts", "validate_plan",
+        "list_available_sections", "check_prerequisites", "check_schedule_conflicts", "validate_plan",
     }
     for definition in definitions.values():
         assert definition["description"]
@@ -348,3 +349,61 @@ def test_cli_runs_a_tool(capsys):
 def test_cli_reports_tool_errors(capsys, argv, exit_code, message):
     assert main(argv) == exit_code
     assert message in capsys.readouterr().err
+
+
+# --- available sections ---
+
+
+def available(toolbox, student="s1001"):
+    found = toolbox.invoke("list_available_sections", {"student_id": student, "semester": SPRING})["sections"]
+    return {s["id"]: s["counts_as"] for s in found}
+
+
+def test_available_sections_follow_every_rule(dataset):
+    """Compared with the single checks, section by section."""
+    toolbox = Toolbox(dataset, "s1001", constraints(days_off=("Fri",), excluded_courses=("Databases",)))
+
+    found = available(toolbox)
+
+    for sid, sec in dataset.sections.items():
+        eligible = toolbox.invoke("check_prerequisites", {"student_id": "s1001", "course_code": sec["course"]})["eligible"]
+        expected = (eligible and sec["enrolled"] < sec["capacity"] and sec["start"] >= "10:00"
+                    and "Fri" not in sec["days"] and sec["course"] != "CSS 210")
+        assert (sid in found) is expected, sid
+    assert found == {"CSS202-A": "required", "CSS230-A": "required", "MAT220-B": "required"}
+
+
+def test_available_sections_name_the_requirement(dataset):
+    found = available(Toolbox(dataset, "s1003"), "s1003")
+
+    assert found["CSS320-A"] == "AI track"
+    assert found["CSS240-A"] == "extra"  # the general elective is already done
+
+
+def test_wanted_course_that_is_not_available_has_a_reason(dataset):
+    toolbox = Toolbox(dataset, "s1001", constraints(preferred_courses=("Machine Learning", "Algorithms", "Cooking")))
+
+    result = toolbox.invoke("list_available_sections", {"student_id": "s1001", "semester": SPRING})
+
+    assert result["wanted_but_not_available"] == [
+        {"course": "CSS 320", "reason": "the student must pass MAT 220 in an earlier semester"}
+    ]
+
+
+def test_rejected_plan_lists_sections_that_fit(dataset):
+    toolbox = Toolbox(dataset, "s1001", constraints())
+
+    result = plan(toolbox, ["CSS202-A", "CSS230-A", "CSS320-A"])  # CSS 320 is not allowed, 10 credits
+
+    fits = [s["id"] for s in result["can_be_added"]]
+    assert set(fits) == {"CSS210-A", "CSS240-A", "MAT220-B"}  # MAT220-B clashes only with the forbidden CSS320-A
+    for section_id in fits:
+        check = toolbox.invoke("check_schedule_conflicts", {"section_ids": ["CSS202-A", "CSS230-A", section_id]})
+        assert check["ok"]
+    assert "can_be_added" not in plan(toolbox, GOOD_PLAN)
+
+
+def test_course_code_without_a_space_is_accepted(toolbox):
+    result = toolbox.invoke("check_prerequisites", {"student_id": "s1001", "course_code": "CSS320"})
+
+    assert result["course"] == "CSS 320"

@@ -12,19 +12,35 @@ The write tool, register_sections, has two more gates in code:
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
 from .constraints import Constraints
 from .data import Dataset
-from .planning import check_plan, degree_progress, find_conflicts, prerequisite_status
+from .planning import (
+    available_sections,
+    check_plan,
+    degree_progress,
+    find_conflicts,
+    prerequisite_status,
+    resolve_course,
+)
 from .registration import RegistrationError, RegistrationStore
 
-CourseCode = Annotated[str, Field(pattern=r"^[A-Z]{3} \d{3,4}$", description='Course code, for example "CSS 320"')]
+
+
+def _add_space(value: object) -> object:
+    """Accept "CSS320" for "CSS 320": models often copy the prefix of a section id."""
+    match = re.fullmatch(r"([A-Z]{3})(\d{3,4})", value) if isinstance(value, str) else None
+    return f"{match[1]} {match[2]}" if match else value
+
+
+CourseCode = Annotated[str, BeforeValidator(_add_space), Field(pattern=r"^[A-Z]{3} \d{3,4}$", description='Course code, for example "CSS 320"')]
 SectionId = Annotated[str, Field(pattern=r"^[A-Z]{3}\d{3,4}-[A-Z]$", description='Section id, for example "CSS320-A"')]
 Semester = Annotated[str, Field(pattern=r"^(Fall|Spring|Summer) 20\d\d$", description='For example "Spring 2027"')]
 StudentId = Annotated[str, Field(pattern=r"^s\d{4}$", description='Student id, for example "s1001"')]
@@ -56,7 +72,7 @@ class ProgramArgs(_Args):
 class SearchArgs(_Args):
     query: Annotated[str, Field(max_length=100, description="Words to find in code, title, description or tags")] = ""
     season: Annotated[
-        Literal["Fall", "Spring", "Summer"] | None, Field(description="Only courses offered in this season")
+        Literal["Fall", "Spring", "Summer"] | None, Field(description="Only courses offered in this season. The season without a year")
     ] = None
     tags: Annotated[list[Tag], Field(max_length=5, description="Only courses that have all these tags")] = []
 
@@ -81,7 +97,7 @@ class PlanArgs(_Args):
     section_ids: SectionIds
 
 
-class RegistrationArgs(_Args):
+class SemesterArgs(_Args):
     student_id: StudentId
     semester: Semester
 
@@ -130,6 +146,9 @@ class Toolbox:
                  "and descriptions. With no arguments it lists every course.", SearchArgs, self._search_courses),
             Tool("get_course_sections", "List the sections of one course in one semester with days, times and free "
                  "seats. An empty list means the course is not offered.", SectionsArgs, self._get_course_sections),
+            Tool("list_available_sections", "List every section that the student may take in one semester: prerequisites "
+                 "passed, free seats, inside the student's time constraints. Start a plan from this list. Sections in "
+                 "it can conflict with each other.", SemesterArgs, self._list_available_sections),
             Tool("check_prerequisites", "Check if the student may take a course and which prerequisites are missing.",
                  PrerequisiteArgs, self._check_prerequisites),
             Tool("check_schedule_conflicts", "Find sections that meet at the same time.", ConflictArgs,
@@ -141,7 +160,7 @@ class Toolbox:
         if store is not None and approve is not None:
             tools += [
                 Tool("get_registration", "Read the sections that the student is registered for in one semester.",
-                     RegistrationArgs, self._get_registration),
+                     SemesterArgs, self._get_registration),
                 Tool("register_sections", "Register the student for all sections of a plan. Use it only if the student "
                      "asked to be registered. The same plan must have passed validate_plan first. The application asks "
                      "the student for approval.", PlanArgs, self._register_sections, confirm=self._confirm_registration),
@@ -234,6 +253,19 @@ class Toolbox:
             ],
         }
 
+    def _list_available_sections(self, args: SemesterArgs | PlanArgs) -> dict:
+        student = self._student(args.student_id)
+        sections = [self._with_live_seats(s) for s in self._ds.sections.values()]
+        found = available_sections(self._ds, student, args.semester, sections, self._constraints)
+        result = {"sections": found}
+        wanted = {resolve_course(self._ds, text) for text in self._constraints.preferred_courses} if self._constraints else set()
+        for code in sorted(wanted - {None} - {s["course"] for s in found}):
+            missing = prerequisite_status(self._ds, student, code)["missing"]
+            reason = (f"the student must pass {', '.join(missing)} in an earlier semester" if missing
+                      else "already passed, full, not offered, or outside the student's constraints")
+            result.setdefault("wanted_but_not_available", []).append({"course": code, "reason": reason})
+        return result
+
     def _check_prerequisites(self, args: PrerequisiteArgs) -> dict:
         student = self._student(args.student_id)
         self._require_course(args.course_code)
@@ -248,9 +280,25 @@ class Toolbox:
         result = check_plan(self._ds, student, args.semester, self._sections(args.section_ids), self._constraints)
         if result["ok"]:
             self._validated.add((args.semester, frozenset(args.section_ids)))
+        else:
+            result["can_be_added"] = self._sections_that_fit(args)
         return result
 
-    def _get_registration(self, args: RegistrationArgs) -> dict:
+    def _sections_that_fit(self, args: PlanArgs) -> list[dict]:
+        """Available sections of other courses that do not conflict with the plan. The agent chooses."""
+        available = self._list_available_sections(args)["sections"]
+        usable = {s["id"] for s in available}
+        kept = [s for s in self._sections(args.section_ids) if s["id"] in usable]
+        courses = {s["course"] for s in kept}
+        return [
+            {"id": s["id"], "course": s["course"], "credits": s["credits"], "counts_as": s["counts_as"]}
+            for s in available
+            if s["course"] not in courses and not any(
+                s["id"] in pair for pair in find_conflicts([*kept, self._ds.sections[s["id"]]])
+            )
+        ]
+
+    def _get_registration(self, args: SemesterArgs) -> dict:
         self._student(args.student_id)
         return {"semester": args.semester, "section_ids": self._store.sections(args.student_id, args.semester)}
 

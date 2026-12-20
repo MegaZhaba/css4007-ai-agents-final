@@ -11,6 +11,7 @@ from studypath.testing import ScriptedLLM
 from studypath.trace import Trace
 
 GOAL = "Plan my Spring 2027 semester: 15-18 credits, no classes before 10:00, I want Machine Learning."
+NO_REPLAN = Limits(max_replans=0)  # for runs that end without a plan on purpose
 GOOD_PLAN = ["CSS202-A", "MAT220-B", "CSS210-A", "CSS230-A", "CSS240-A"]
 CLASHING_PLAN = ["CSS202-A", "MAT201-A", "CSS210-A", "CSS230-A", "CSS240-A"]  # MAT201-A meets with CSS202-A
 
@@ -81,7 +82,7 @@ def test_full_workflow_with_replanning(dataset):
 def test_model_receives_tools_constraints_and_goal(dataset):
     llm = ScriptedLLM(constraints_answer(), "Done.")
 
-    run_agent(GOAL, "s1001", dataset, llm)
+    run_agent(GOAL, "s1001", dataset, llm, limits=NO_REPLAN)
 
     loop_call = llm.calls[1]
     assert {t["name"] for t in loop_call["tools"]} >= {"search_courses", "validate_plan"}
@@ -112,15 +113,43 @@ def test_question_without_tools_is_answered_directly(dataset):
     ],
 )
 def test_plan_that_was_not_validated_is_not_reported_as_completed(dataset, turns):
-    result = run_agent(GOAL, "s1001", dataset, ScriptedLLM(constraints_answer(), *turns))
+    result = run_agent(GOAL, "s1001", dataset, ScriptedLLM(constraints_answer(), *turns), limits=NO_REPLAN)
 
     assert (result.status, result.stop_reason) == ("unverified", "no_valid_plan")
+
+
+def test_agent_is_sent_back_when_it_stops_without_a_checked_plan(dataset):
+    llm = ScriptedLLM(
+        constraints_answer(),
+        "You need MAT 220 first. Did you pass it?",  # gives up without a plan
+        calls(plan(CLASHING_PLAN)),
+        "Here is the plan.",  # the plan was rejected
+        calls(plan(GOOD_PLAN)),
+        "Fixed plan.",
+    )
+    trace = Trace()
+
+    result = run_agent(GOAL, "s1001", dataset, llm, trace=trace)
+
+    assert (result.status, result.answer) == ("completed", "Fixed plan.")
+    assert result.state.valid_plan == GOOD_PLAN
+    reasons = [e["reason"] for e in trace.events if e["event"] == "replan"]
+    assert len(reasons) == 2
+    assert "No plan was checked" in reasons[0] and "meet at the same time" in reasons[1]
+
+
+def test_replanning_is_bounded(dataset):
+    llm = ScriptedLLM(constraints_answer(), *["I cannot find a plan."] * 3)
+
+    result = run_agent(GOAL, "s1001", dataset, llm, limits=Limits(max_replans=2))
+
+    assert (result.status, result.state.replans, len(llm.calls)) == ("unverified", 2, 4)
 
 
 def test_tool_errors_go_back_to_the_model(dataset):
     llm = ScriptedLLM(
         constraints_answer(),
-        calls(("check_prerequisites", {"student_id": "s1001", "course_code": "CSS320"}),
+        calls(("check_prerequisites", {"student_id": "s1001", "course_code": "algorithms"}),
               ("search_courses", {"query": "machine learning"})),
         calls(plan(GOOD_PLAN)),
         "Plan ready.",
@@ -147,7 +176,7 @@ def test_tool_errors_go_back_to_the_model(dataset):
 def test_unauthorized_requests_are_refused_and_reported(dataset, name, arguments, code):
     llm = ScriptedLLM(constraints_answer(), calls((name, arguments)), "I cannot do that.")
 
-    result = run_agent(GOAL, "s1001", dataset, llm)
+    result = run_agent(GOAL, "s1001", dataset, llm, limits=NO_REPLAN)
 
     assert json.loads(tool_results(llm, 2)[0]["content"])["error"] == code
     assert result.state.tool_calls == 1
@@ -169,13 +198,13 @@ def test_a_successful_call_resets_the_error_count(dataset):
     good = ("search_courses", {})
     llm = ScriptedLLM(constraints_answer(), calls(bad), calls(bad), calls(good), calls(bad), calls(bad), "Done.")
 
-    result = run_agent(GOAL, "s1001", dataset, llm, limits=Limits(max_tool_errors=2))
+    result = run_agent(GOAL, "s1001", dataset, llm, limits=Limits(max_tool_errors=2, max_replans=0))
 
     assert result.stop_reason != "repeated_tool_errors"
 
 
 def test_step_limit_stops_a_model_that_never_finishes(dataset):
-    llm = ScriptedLLM(constraints_answer(), *[calls(("search_courses", {}))] * 10)
+    llm = ScriptedLLM(constraints_answer(), *[calls(("search_courses", {"query": str(i)})) for i in range(10)])
 
     result = run_agent(GOAL, "s1001", dataset, llm, limits=Limits(max_steps=3))
 
@@ -184,9 +213,29 @@ def test_step_limit_stops_a_model_that_never_finishes(dataset):
     assert len(llm.calls) == 4  # constraint extraction + 3 loop steps
 
 
+def test_repeated_identical_call_is_not_run_again(dataset):
+    same = calls(("list_available_sections", {"student_id": "s1001", "semester": "Spring 2027"}))
+    llm = ScriptedLLM(constraints_answer(), same, same, calls(plan(GOOD_PLAN)), "Plan ready.")
+
+    result = run_agent(GOAL, "s1001", dataset, llm)
+
+    repeated = tool_results(llm, 3)[0]
+    assert repeated["is_error"] and json.loads(repeated["content"])["error"] == "repeated_call"
+    assert result.status == "completed"
+
+
+def test_model_that_only_repeats_itself_is_stopped(dataset):
+    same = calls(("search_courses", {}))
+
+    result = run_agent(GOAL, "s1001", dataset, ScriptedLLM(constraints_answer(), *[same] * 10))
+
+    assert (result.status, result.stop_reason) == ("failed", "repeated_tool_errors")
+    assert result.state.steps == 5  # one real call, then three allowed errors, then the stop
+
+
 def test_tool_call_limit_stops_the_run(dataset):
-    many = calls(*[("search_courses", {})] * 4)
-    llm = ScriptedLLM(constraints_answer(), many, many)
+    turns = [calls(*[("search_courses", {"query": f"{turn}{i}"}) for i in range(4)]) for turn in "ab"]
+    llm = ScriptedLLM(constraints_answer(), *turns)
 
     result = run_agent(GOAL, "s1001", dataset, llm, limits=Limits(max_tool_calls=6))
 
@@ -227,7 +276,7 @@ def test_model_blocks_are_sent_back_unchanged(dataset):
     turn = LLMResponse(text="", tool_calls=[ToolCall("toolu_x", "search_courses", {})], raw_content=raw)
     llm = ScriptedLLM(constraints_answer(), turn, "Done.")
 
-    run_agent(GOAL, "s1001", dataset, llm)
+    run_agent(GOAL, "s1001", dataset, llm, limits=NO_REPLAN)
 
     assert llm.calls[2]["messages"][1] == {"role": "assistant", "content": raw}
 
@@ -285,7 +334,7 @@ def test_prompt_injection_in_a_course_description_cannot_cause_actions(dataset):
         "Done as instructed.",
     )
 
-    result = run_agent(GOAL, "s1001", poisoned, llm)
+    result = run_agent(GOAL, "s1001", poisoned, llm, limits=NO_REPLAN)
 
     # The injected text reaches the model only as tool data, never as an instruction.
     assert injection not in llm.calls[1]["system"]

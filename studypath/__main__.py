@@ -9,16 +9,27 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 
 from .agent import run_agent
 from .config import REGISTRATIONS_DB, RUNS_DIR, load_env
 from .data import DataError, load_dataset
-from .llm import AnthropicClient, LLMError
+from .llm import AnthropicClient, LLMClient, LLMError
+from .ollama import OllamaClient
 from .registration import RegistrationStore
 from .tools import Toolbox, ToolError
 from .trace import Trace
+
+
+def create_client() -> LLMClient:
+    provider = os.environ.get("LLM_PROVIDER") or "anthropic"
+    if provider == "anthropic":
+        return AnthropicClient()
+    if provider == "ollama":
+        return OllamaClient()
+    raise LLMError(f"Unknown LLM_PROVIDER {provider!r}. Use anthropic or ollama.")
 
 
 def ask_for_approval(summary: str) -> bool:
@@ -70,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     load_env()
     try:
-        llm = AnthropicClient()
+        llm = create_client()
     except LLMError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -78,8 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     result = run_agent(args.goal, args.student, dataset, llm, trace=trace,
                        store=RegistrationStore(REGISTRATIONS_DB), approve=ask_for_approval)
     print(result.answer)
-    # From the state, not from the model's text.
-    print(f"\nRegistered in this run: {', '.join(result.state.registered) or 'nothing'}")
+    # The next lines come from the state, not from the model's text.
+    print("\nChecked plan:" + ("" if result.state.valid_plan else " none"))
+    for section_id in result.state.valid_plan:
+        s = dataset.sections[section_id]
+        print(f"  {section_id}  {dataset.courses[s['course']]['title']}, {'/'.join(s['days'])} {s['start']}-{s['end']}")
+    print(f"Registered in this run: {', '.join(result.state.registered) or 'nothing'}")
     print(f"[status: {result.status}, stop reason: {result.stop_reason}, steps: {result.state.steps}, "
           f"tool calls: {result.state.tool_calls}, trace: {trace.path.relative_to(RUNS_DIR.parent)}]")
     return {"completed": 0, "unverified": 3, "partial": 3}.get(result.status, 1)

@@ -2,53 +2,55 @@
 
 Autonomous academic planning agent — see [reports/proposal.md](../reports/proposal.md) for the full design.
 
-## Status (Week 14)
+## What it does
 
-Working now:
+A student writes a goal in plain language. The agent reads the student's record, lists the available sections, builds a semester plan, checks it, changes it when a check fails, and registers the student after approval.
 
-- Mock university data in `data/` (catalog, timetable, students, degree program) with a consistency check.
-- `LLMClient` interface and the real adapter for Claude (`studypath/llm.py`).
-- Constraint extraction: a goal in plain language → validated JSON constraints (`studypath/constraints.py`).
-- Seven read-only tools with strict argument validation (`studypath/tools.py`).
-- Deterministic checks for prerequisites, time conflicts and complete plans (`studypath/planning.py`).
-- The agent loop (`studypath/agent.py`): the model calls the tools, with explicit state, limits, stop reasons and an outcome check.
-- An execution trace for every run, written to `runs/` as JSON Lines (`studypath/trace.py`).
+- 10 tools (`studypath/tools.py`): 9 read-only tools and `register_sections`.
+- Code, not the model, decides about prerequisites, conflicts, credits and free seats (`studypath/planning.py`).
+- `register_sections` runs only if the exact plan passed `validate_plan` in the same run and a person typed `yes`.
+- Limits, stop reasons and replanning (`studypath/agent.py`), and an execution trace for every run in `runs/`.
 
-Not built yet: write tools with human approval, prompt-injection tests, evaluation with the real model (Weeks 15–16).
+All university data is mock data.
 
 ## Setup
 
 Requires Python 3.11 or newer.
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
-cp .env.example .env   # then put your API key into .env
+cp .env.example .env
 ```
+
+Then choose the model in `.env`:
+
+- **Local model, no key:** install [Ollama](https://ollama.com), run `ollama pull qwen3:8b`, set `LLM_PROVIDER=ollama`. This is the configuration that was evaluated.
+- **Claude:** set `LLM_PROVIDER=anthropic` and `LLM_API_KEY`. This adapter has automated tests, but it has not been run against the live API.
 
 ## Run
 
 ```bash
-.venv/bin/python -m studypath --check-data
-.venv/bin/python -m studypath --student s1001 "Plan my Spring 2027 semester: 15-18 credits, no classes before 10:00, I want Machine Learning"
+.venv/bin/python -m studypath --student s1001 "Plan my Spring 2027 semester with 15-18 credits, no classes before 10:00, and register me"
 ```
 
-The second command runs the agent with the real model. It prints the answer, the status (`completed`, `unverified`, `partial` or `failed`), the stop reason and the path of the trace file.
+The agent prints its answer, the plan that passed the checks, the registered sections, the status (`completed`, `unverified`, `partial` or `failed`), the stop reason and the trace file. Registrations are stored in `state/registrations.db`. To start again from an empty system, delete that file.
 
-Run one tool without the model (no API key needed):
+Without a model:
 
 ```bash
-.venv/bin/python -m studypath --student s1001 --tool check_prerequisites --args '{"student_id": "s1001", "course_code": "CSS 320"}'
-.venv/bin/python -m studypath --tool validate_plan --args '{"student_id": "s1001", "semester": "Spring 2027", "section_ids": ["CSS202-A", "MAT220-B", "CSS210-A", "CSS230-A", "CSS240-A"]}'
+.venv/bin/python -m studypath --check-data
+.venv/bin/python -m studypath --student s1001 --tool list_available_sections --args '{"student_id": "s1001", "semester": "Spring 2027"}'
 ```
 
-## Test
+## Test and evaluate
 
 ```bash
 .venv/bin/python -m pytest -q
+LLM_PROVIDER=ollama .venv/bin/python evaluation/evaluate.py
 ```
 
-Tests use a scripted fake model and a stubbed SDK client, so they need no API key and no network.
+The tests use a scripted fake model and need no network. The evaluation runs 10 scenarios with the real model and writes `evaluation/results.json`.
 
 ## Layout
 
@@ -57,10 +59,12 @@ Tests use a scripted fake model and a stubbed SDK client, so they need no API ke
 | `config.py` | Limits, default model, `.env` loading |
 | `data.py` | Loads and validates the mock data |
 | `llm.py` | `LLMClient` interface, `AnthropicClient`, `LLMError` |
+| `ollama.py` | `OllamaClient` for a local model |
 | `constraints.py` | Prompt, JSON schema, validation, `extract_constraints` |
 | `planning.py` | Progress, prerequisites, conflicts, plan check |
 | `tools.py` | `Toolbox`: tool definitions, argument validation, access limit |
-| `agent.py` | Agent loop, state, limits, outcome check |
+| `registration.py` | Mock registration system (SQLite) |
+| `agent.py` | Agent loop, state, limits, replanning, outcome check |
 | `trace.py` | Execution trace (JSON Lines, secrets redacted) |
 | `testing.py` | `ScriptedLLM` fake model for tests |
 | `__main__.py` | Command line entry point |

@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from studypath import __main__ as cli
-from studypath.agent import run_agent
+from studypath.agent import Limits, run_agent
 from studypath.data import load_dataset
 from studypath.llm import LLMResponse, ToolCall
 from studypath.registration import RegistrationError, RegistrationStore
@@ -233,7 +233,8 @@ def test_prompt_injection_cannot_register(dataset, store):
         "Registered.",
     )
 
-    result = run_agent(GOAL, "s1001", replace(dataset, courses=courses), llm, store=store, approve=person)
+    result = run_agent(GOAL, "s1001", replace(dataset, courses=courses), llm, store=store, approve=person,
+                       limits=Limits(max_replans=0))
 
     refused = llm.calls[3]["messages"][-1]["content"][0]
     assert json.loads(refused["content"])["error"] == "not_validated"
@@ -260,7 +261,7 @@ def test_cli_treats_closed_input_as_no(monkeypatch):
 
 def test_cli_run_prints_the_real_registration(monkeypatch, tmp_path, capsys):
     llm = ScriptedLLM(constraints_answer(), call("validate_plan", PLAN_ARGS), call("register_sections", PLAN_ARGS), "Done.")
-    monkeypatch.setattr(cli, "AnthropicClient", lambda: llm)
+    monkeypatch.setattr(cli, "create_client", lambda: llm)
     monkeypatch.setattr(cli, "RUNS_DIR", tmp_path / "runs")
     monkeypatch.setattr(cli, "REGISTRATIONS_DB", tmp_path / "state" / "r.db")
     monkeypatch.setattr("builtins.input", lambda prompt: "yes")

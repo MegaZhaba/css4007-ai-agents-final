@@ -21,9 +21,10 @@ MAX_GOAL_CHARS = 2000
 MAX_CREDITS = 30
 
 # Agent loop limits. A run stops when it reaches one of them.
-MAX_STEPS = 12        # model calls in the tool loop
+MAX_STEPS = 15        # model calls in the tool loop
 MAX_TOOL_CALLS = 30   # tool calls in one run
 MAX_TOOL_ERRORS = 3   # failed tool calls in a row
+MAX_REPLANS = 2       # times the agent is sent back when it stops without a checked plan
 
 RUNS_DIR = PROJECT_ROOT / "runs"
 REGISTRATIONS_DB = PROJECT_ROOT / "state" / "registrations.db"

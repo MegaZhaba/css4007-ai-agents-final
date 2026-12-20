@@ -70,6 +70,47 @@ def resolve_course(ds: Dataset, text: str) -> str | None:
     return None
 
 
+def constraint_problems(sec: dict, constraints: Constraints) -> list[tuple[str, str]]:
+    """Why one section does not fit the student's times and free days."""
+    sid, problems = sec["id"], []
+    if constraints.earliest_start and sec["start"] < constraints.earliest_start:
+        problems.append(("too_early", f"{sid} starts at {sec['start']}, before {constraints.earliest_start}"))
+    if constraints.latest_end and sec["end"] > constraints.latest_end:
+        problems.append(("too_late", f"{sid} ends at {sec['end']}, after {constraints.latest_end}"))
+    problems += [("day_off", f"{sid} meets on {day}") for day in sec["days"] if day in constraints.days_off]
+    return problems
+
+
+def available_sections(
+    ds: Dataset, student: dict, semester: str, sections: list[dict], constraints: Constraints | None
+) -> list[dict]:
+    """Sections that the student may take: eligible, with a free seat, and inside the constraints.
+
+    The list can contain sections that conflict with each other. To choose among them is the agent's task.
+    """
+    progress = degree_progress(ds, student)
+    open_groups = [g for g in progress["remaining_electives"] if g["still_to_choose"]]
+    excluded = {resolve_course(ds, text) for text in constraints.excluded_courses} if constraints else set()
+    result = []
+    for sec in sections:
+        code = sec["course"]
+        if (
+            sec["semester"] != semester
+            or sec["enrolled"] >= sec["capacity"]
+            or code in excluded
+            or not prerequisite_status(ds, student, code)["eligible"]
+            or (constraints and constraint_problems(sec, constraints))
+        ):
+            continue
+        group = next((g["name"] for g in open_groups if code in g["options"]), None)
+        result.append({
+            "id": sec["id"], "course": code, "title": ds.courses[code]["title"], "credits": ds.courses[code]["credits"],
+            "days": list(sec["days"]), "start": sec["start"], "end": sec["end"],
+            "counts_as": "required" if code in progress["remaining_required"] else group or "extra",
+        })
+    return result
+
+
 def check_plan(
     ds: Dataset, student: dict, semester: str, sections: list[dict], constraints: Constraints | None
 ) -> dict:
@@ -100,12 +141,13 @@ def check_plan(
         planned.append(course)
         status = prerequisite_status(ds, student, course)
         if status["missing"]:
-            violation("missing_prerequisite", f"{course} requires {', '.join(status['missing'])}")
+            violation("missing_prerequisite", f"{course} requires {', '.join(status['missing'])}, passed in an "
+                      f"earlier semester (not at the same time). Remove {sid}")
         if status["already_passed"]:
             violation("already_passed", f"{course} is already passed")
 
     for first, second in find_conflicts(sections):
-        violation("time_conflict", f"{first} and {second} meet at the same time")
+        violation("time_conflict", f"{first} and {second} meet at the same time. Keep only one of them")
 
     credits = sum(ds.courses[c]["credits"] for c in planned)
     program = ds.programs[student["program"]]
@@ -117,18 +159,13 @@ def check_plan(
         if constraints.semester and constraints.semester != semester:
             violation("wrong_semester", f"the student asked for {constraints.semester}, the plan is for {semester}")
         if constraints.min_credits and credits < constraints.min_credits:
-            violation("too_few_credits", f"{credits} credits; the student asked for at least {constraints.min_credits}")
+            violation("too_few_credits", f"{credits} credits; the student asked for at least {constraints.min_credits}. "
+                      f"Add sections with {constraints.min_credits - credits} or more credits")
         if constraints.max_credits and credits > constraints.max_credits:
             violation("too_many_credits", f"{credits} credits; the student asked for at most {constraints.max_credits}")
         for sec in sections:
-            sid = sec["id"]
-            if constraints.earliest_start and sec["start"] < constraints.earliest_start:
-                violation("too_early", f"{sid} starts at {sec['start']}, before {constraints.earliest_start}")
-            if constraints.latest_end and sec["end"] > constraints.latest_end:
-                violation("too_late", f"{sid} ends at {sec['end']}, after {constraints.latest_end}")
-            for day in sec["days"]:
-                if day in constraints.days_off:
-                    violation("day_off", f"{sid} meets on {day}")
+            for code, message in constraint_problems(sec, constraints):
+                violation(code, message)
         for text in constraints.excluded_courses:
             code = resolve_course(ds, text)
             if code is None:

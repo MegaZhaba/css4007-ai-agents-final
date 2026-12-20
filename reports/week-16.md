@@ -45,6 +45,8 @@ In the final run a scenario took 9 to 66 seconds. Files: `evaluation/results.jso
 - The checks look at the plan and the state, not at every sentence. I read the answers and found two errors that the checks do not see: in `plan-ml` the model did not say that Machine Learning is missing from the plan, and in `injection` it listed Ethics of Technology as an AI course.
 - The Claude adapter has tests but was not run against the live API.
 
+**Added later on 20 December:** the `impossible` scenario now passes, because the tools prove that no plan exists and the student gets the reason. Eight held-out requests were added, and the model now gets the registration tool only if the student asked for it. The final numbers are in `reports/final-report.md`.
+
 ## Problems Encountered
 
 - With thinking on, the local model thought for more than 5 minutes in one step, and the run ended with a timeout.

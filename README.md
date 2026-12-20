@@ -1,3 +1,15 @@
+# StudyPath
+
+**Student project of Islam Uzakov, level A.** An autonomous agent that plans a semester, checks the plan in code and registers the student after approval.
+
+- How to install, run and test it: [studypath/README.md](studypath/README.md)
+- Final report: [reports/final-report.md](reports/final-report.md)
+- Evaluation with a real model: [evaluation/](evaluation/)
+
+The course instructions follow below.
+
+---
+
 # AI Agents — Final Project
 
 **CSS 4007 — Artificial Intelligence · Individual project · Your choice of topic**

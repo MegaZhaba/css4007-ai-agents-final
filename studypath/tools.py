@@ -126,7 +126,7 @@ class Toolbox:
         store: RegistrationStore | None = None,
         approve: Callable[[str], bool] | None = None,
     ):
-        """Without a store and an approval function, the toolbox has only read-only tools."""
+        """The write tool exists only with both a store and an approval function."""
         if student_id not in dataset.students:
             raise ToolError("not_found", f"Unknown student {student_id!r}")
         self._ds = dataset
@@ -157,14 +157,17 @@ class Toolbox:
                  "limits and the student's constraints. Call it before you present a plan.", PlanArgs,
                  self._validate_plan),
         ]
-        if store is not None and approve is not None:
-            tools += [
+        if store is not None:
+            tools.append(
                 Tool("get_registration", "Read the sections that the student is registered for in one semester.",
-                     SemesterArgs, self._get_registration),
+                     SemesterArgs, self._get_registration)
+            )
+        if store is not None and approve is not None:
+            tools.append(
                 Tool("register_sections", "Register the student for all sections of a plan. Use it only if the student "
                      "asked to be registered. The same plan must have passed validate_plan first. The application asks "
-                     "the student for approval.", PlanArgs, self._register_sections, confirm=self._confirm_registration),
-            ]
+                     "the student for approval.", PlanArgs, self._register_sections, confirm=self._confirm_registration)
+            )
         self._tools = {tool.name: tool for tool in tools}
 
     def definitions(self) -> list[dict]:

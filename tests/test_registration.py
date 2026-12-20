@@ -46,7 +46,7 @@ def store(tmp_path):
 
 def constraints_answer(**changes):
     return json.dumps({
-        "is_planning_request": True, "wants_registration": False, "semester": SPRING, "min_credits": 15, "max_credits": 18,
+        "is_planning_request": True, "wants_registration": True, "semester": SPRING, "min_credits": 15, "max_credits": 18,
         "earliest_start": None, "latest_end": None, "days_off": [], "preferred_courses": [], "excluded_courses": [],
         **changes,
     })
@@ -201,6 +201,19 @@ def test_full_run_plan_approve_register_verify(dataset, store):
     assert approval["approved"] is True and "CSS202-A" in approval["summary"]
 
 
+def test_model_gets_no_write_tool_if_the_student_did_not_ask(dataset, store):
+    person = Person(True)
+    llm = ScriptedLLM(constraints_answer(wants_registration=False), call("validate_plan", PLAN_ARGS),
+                      call("register_sections", PLAN_ARGS), "Here is your plan.")
+
+    result = run_agent("Plan my Spring 2027 semester.", "s1001", dataset, llm, store=store, approve=person)
+
+    assert "register_sections" not in {t["name"] for t in llm.calls[1]["tools"]}
+    assert json.loads(llm.calls[3]["messages"][-1]["content"][0]["content"])["error"] == "unknown_tool"
+    assert person.asked == [] and store.sections("s1001", SPRING) == []
+    assert (result.status, result.stop_reason) == ("completed", "plan_validated")
+
+
 def test_agent_is_reminded_of_a_forgotten_registration(dataset, store):
     llm = ScriptedLLM(constraints_answer(wants_registration=True), call("validate_plan", PLAN_ARGS),
                       "Here is your plan. Shall I register you?", call("register_sections", PLAN_ARGS), "Registered.")
@@ -235,7 +248,8 @@ def test_declined_approval_stops_the_run(dataset, store):
 
 
 def test_false_claim_of_registration_is_not_in_the_state(dataset, store):
-    llm = ScriptedLLM(constraints_answer(), call("validate_plan", PLAN_ARGS), "You are registered for everything!")
+    llm = ScriptedLLM(constraints_answer(wants_registration=False), call("validate_plan", PLAN_ARGS),
+                      "You are registered for everything!")
 
     result = run_agent(GOAL, "s1001", dataset, llm, store=store, approve=Person(True))
 
@@ -296,7 +310,7 @@ def test_cli_run_prints_the_real_registration(monkeypatch, tmp_path, capsys):
 
 
 def test_cli_shows_a_missing_preferred_course_even_if_the_model_does_not(monkeypatch, tmp_path, capsys):
-    wants_ml = json.dumps({**json.loads(constraints_answer()), "preferred_courses": ["Machine Learning"]})
+    wants_ml = json.dumps({**json.loads(constraints_answer(wants_registration=False)), "preferred_courses": ["Machine Learning"]})
     llm = ScriptedLLM(wants_ml, call("validate_plan", PLAN_ARGS), "Everything fits.")
     monkeypatch.setattr(cli, "create_client", lambda: llm)
     monkeypatch.setattr(cli, "RUNS_DIR", tmp_path / "runs")

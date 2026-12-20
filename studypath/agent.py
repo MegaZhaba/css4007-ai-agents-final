@@ -129,9 +129,11 @@ def run_agent(
         trace.log("approval", summary=summary, approved=approved)
         return approved
 
+    # Least privilege: the model gets the write tool only if the student asked to be registered.
+    can_register = store is not None and approve is not None and state.constraints.wants_registration
     try:
         toolbox = Toolbox(dataset, student_id, state.constraints, store=store,
-                          approve=approve_and_log if approve is not None else None)
+                          approve=approve_and_log if can_register else None)
     except ToolError as e:
         state.errors.append(str(e))
         return finish("failed", "unknown_student", str(e))
@@ -159,7 +161,7 @@ def run_agent(
         messages.append({"role": "assistant", "content": _assistant_content(response)})
 
         if not response.tool_calls:
-            reason = _unfinished(state, can_register=store is not None and approve is not None)
+            reason = _unfinished(state, can_register=can_register)
             if reason and state.replans < limits.max_replans:
                 state.replans += 1
                 trace.log("replan", step=state.steps, number=state.replans, reason=reason)
@@ -230,7 +232,7 @@ def _unfinished(state: AgentState, *, can_register: bool) -> str:
     if not state.constraints.is_planning_request or state.no_valid_plan:
         return ""
     if state.valid_plan:
-        if not (state.constraints.wants_registration and can_register) or state.registered:
+        if not can_register or state.registered:
             return ""
         return (f"[Application check] The student asked to be registered. Call register_sections now with exactly "
                 f"these sections: {', '.join(state.valid_plan)}. The application asks the student for approval.")

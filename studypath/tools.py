@@ -282,6 +282,9 @@ class Toolbox:
             self._validated.add((args.semester, frozenset(args.section_ids)))
         else:
             result["can_be_added"] = self._sections_that_fit(args)
+            if not result["can_be_added"]:
+                result["note"] = ("No other available section fits this plan. If credits are missing and no other "
+                                  "combination helps, stop and tell the student that no valid plan exists.")
         return result
 
     def _sections_that_fit(self, args: PlanArgs) -> list[dict]:

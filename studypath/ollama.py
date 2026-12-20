@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any
@@ -19,6 +20,9 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 CONTEXT_TOKENS = 16384
 MAX_ANSWER_TOKENS = 2000
 TIMEOUT_SECONDS = 120
+
+# qwen3:8b sometimes writes a tool call into its text instead of the tool_calls field.
+TEXT_CALL = re.compile(r"<(function_call|tool_call)>(.*?)</\1>", re.DOTALL)
 
 
 class OllamaClient:
@@ -56,12 +60,18 @@ class OllamaClient:
             raise LLMError("The conversation is too long for the local model.")
         if data.get("done_reason") == "length":
             raise LLMError("The model answer was cut off at the token limit.")
+        text = message.get("content") or ""
+        functions = [c["function"] for c in message.get("tool_calls") or []]
+        if tools and not functions:
+            functions = _calls_in_text(text)
+            if functions:
+                text = TEXT_CALL.sub("", text).strip()
         calls = [
-            ToolCall(id=f"call_{len(messages)}_{i}", name=c["function"]["name"], arguments=c["function"].get("arguments"))
-            for i, c in enumerate(message.get("tool_calls") or [])
+            ToolCall(id=f"call_{len(messages)}_{i}", name=f["name"], arguments=f.get("arguments"))
+            for i, f in enumerate(functions)
         ]
         return LLMResponse(
-            text=message.get("content") or "",
+            text=text,
             tool_calls=calls,
             stop_reason="tool_use" if calls else "end_turn",
             model=data.get("model", self.model),
@@ -86,6 +96,19 @@ class OllamaClient:
             raise LLMError(f"The local model did not answer in {TIMEOUT_SECONDS} seconds.", retryable=True) from e
         except OSError as e:  # for example: connection refused
             raise LLMError("Could not reach Ollama. Start the Ollama app and try again.", retryable=True) from e
+
+
+def _calls_in_text(text: str) -> list[dict]:
+    """Tool calls that the model wrote as text. The toolbox still checks every one of them."""
+    found = []
+    for match in TEXT_CALL.finditer(text):
+        try:
+            call = json.loads(match[2])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(call, dict) and isinstance(call.get("name"), str):
+            found.append(call)
+    return found
 
 
 def to_ollama_messages(messages: list[dict]) -> list[dict]:

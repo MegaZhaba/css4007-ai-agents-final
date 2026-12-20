@@ -407,3 +407,13 @@ def test_course_code_without_a_space_is_accepted(toolbox):
     result = toolbox.invoke("check_prerequisites", {"student_id": "s1001", "course_code": "CSS320"})
 
     assert result["course"] == "CSS 320"
+
+
+def test_rejected_plan_says_when_nothing_can_be_added(dataset):
+    limits = constraints(days_off=("Fri",), min_credits=12, max_credits=15, earliest_start=None)
+    toolbox = Toolbox(dataset, "s1003", limits)
+
+    result = plan(toolbox, ["CSS320-A", "CSS4007-A"], student_id="s1003")
+
+    assert result["can_be_added"] == []
+    assert "no valid plan exists" in result["note"]

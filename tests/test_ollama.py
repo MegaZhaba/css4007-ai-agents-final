@@ -62,6 +62,28 @@ def test_tool_calls_and_usage_are_mapped(server):
     assert sent["stream"] is False and "format" not in sent
 
 
+def test_tool_call_written_as_text_is_a_tool_call(server):
+    call = '{"name": "get_degree_requirements", "arguments": {"program": "bsc-cs"}}'
+    server.reply = 200, answer(f"Let me check. <function_call> {call} </function_call>")
+    tool = {"name": "get_degree_requirements", "description": "Rules", "input_schema": {"type": "object"}}
+
+    with_tools = OllamaClient(base_url=server.url).complete(USER, tools=[tool])
+    without_tools = OllamaClient(base_url=server.url).complete(USER)
+
+    assert [(c.name, c.arguments) for c in with_tools.tool_calls] == [("get_degree_requirements", {"program": "bsc-cs"})]
+    assert with_tools.text == "Let me check."
+    assert without_tools.tool_calls == []
+
+
+@pytest.mark.parametrize("text", ["<tool_call>not json</tool_call>", "<tool_call>[1]</tool_call>", "<tool_call>{}</tool_call>"])
+def test_broken_text_calls_stay_text(server, text):
+    server.reply = 200, answer(text)
+
+    response = OllamaClient(base_url=server.url).complete(USER, tools=[{"name": "x", "description": "", "input_schema": {}}])
+
+    assert response.tool_calls == [] and response.text == text
+
+
 def test_json_schema_is_sent_as_the_format(server):
     server.reply = 200, answer("{}")
 

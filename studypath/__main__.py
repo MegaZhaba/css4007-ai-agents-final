@@ -94,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     for section_id in result.state.valid_plan:
         s = dataset.sections[section_id]
         print(f"  {section_id}  {dataset.courses[s['course']]['title']}, {'/'.join(s['days'])} {s['start']}-{s['end']}")
+    check = result.state.last_plan_check
+    for warning in check["warnings"] if check and check["ok"] else []:
+        print(f"  Note: {warning['message']}")
     print(f"Registered in this run: {', '.join(result.state.registered) or 'nothing'}")
     print(f"[status: {result.status}, stop reason: {result.stop_reason}, steps: {result.state.steps}, "
           f"tool calls: {result.state.tool_calls}, trace: {trace.path.relative_to(RUNS_DIR.parent)}]")

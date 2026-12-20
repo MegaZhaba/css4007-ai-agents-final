@@ -273,6 +273,17 @@ def test_cli_run_prints_the_real_registration(monkeypatch, tmp_path, capsys):
     assert "Registered in this run: " + ", ".join(sorted(GOOD_PLAN)) in out
 
 
+def test_cli_shows_a_missing_preferred_course_even_if_the_model_does_not(monkeypatch, tmp_path, capsys):
+    wants_ml = json.dumps({**json.loads(constraints_answer()), "preferred_courses": ["Machine Learning"]})
+    llm = ScriptedLLM(wants_ml, call("validate_plan", PLAN_ARGS), "Everything fits.")
+    monkeypatch.setattr(cli, "create_client", lambda: llm)
+    monkeypatch.setattr(cli, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(cli, "REGISTRATIONS_DB", tmp_path / "state" / "r.db")
+
+    assert cli.main([GOAL]) == 0
+    assert "Note: preferred course CSS 320 is not in the plan" in capsys.readouterr().out
+
+
 def test_trace_keeps_token_counts_but_hides_tokens():
     trace = Trace()
     trace.log("x", input_tokens=12, access_token="abc")

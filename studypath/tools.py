@@ -1,12 +1,18 @@
-"""Read-only tools for the agent.
+"""Tools for the agent: read-only tools and one write tool.
 
 Every call goes through `Toolbox.invoke`: the tool name must be known, the
 arguments must match the tool's model, and only then the tool runs. A toolbox
 belongs to one student, so a tool call cannot read another student's record.
+
+The write tool, register_sections, has two more gates in code:
+1. the exact plan must have passed validate_plan in this run;
+2. a person must approve a summary that is built from the timetable, not from
+   the model's text.
 """
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
@@ -16,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .constraints import Constraints
 from .data import Dataset
 from .planning import check_plan, degree_progress, find_conflicts, prerequisite_status
+from .registration import RegistrationError, RegistrationStore
 
 CourseCode = Annotated[str, Field(pattern=r"^[A-Z]{3} \d{3,4}$", description='Course code, for example "CSS 320"')]
 SectionId = Annotated[str, Field(pattern=r"^[A-Z]{3}\d{3,4}-[A-Z]$", description='Section id, for example "CSS320-A"')]
@@ -74,12 +81,19 @@ class PlanArgs(_Args):
     section_ids: SectionIds
 
 
+class RegistrationArgs(_Args):
+    student_id: StudentId
+    semester: Semester
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
     description: str
     args: type[BaseModel]
     run: Callable[[Any], dict]
+    # Write tools only: checks the request and returns the text that a person must approve.
+    confirm: Callable[[Any], str] | None = None
 
     def definition(self) -> dict:
         """The tool in the form that the model API expects."""
@@ -87,13 +101,26 @@ class Tool:
 
 
 class Toolbox:
-    def __init__(self, dataset: Dataset, student_id: str, constraints: Constraints | None = None):
+    def __init__(
+        self,
+        dataset: Dataset,
+        student_id: str,
+        constraints: Constraints | None = None,
+        *,
+        store: RegistrationStore | None = None,
+        approve: Callable[[str], bool] | None = None,
+    ):
+        """Without a store and an approval function, the toolbox has only read-only tools."""
         if student_id not in dataset.students:
             raise ToolError("not_found", f"Unknown student {student_id!r}")
         self._ds = dataset
         self._student_id = student_id
         # Set by the application, not by the model, so the model cannot relax them.
         self._constraints = constraints
+        self._store = store
+        self._approve = approve
+        # Plans that passed validate_plan in this run: (semester, section ids).
+        self._validated: set[tuple[str, frozenset[str]]] = set()
         tools = [
             Tool("get_student_record", "Read the student's passed and failed courses, earned credits and what the "
                  "degree program still requires.", StudentArgs, self._get_student_record),
@@ -111,6 +138,14 @@ class Toolbox:
                  "limits and the student's constraints. Call it before you present a plan.", PlanArgs,
                  self._validate_plan),
         ]
+        if store is not None and approve is not None:
+            tools += [
+                Tool("get_registration", "Read the sections that the student is registered for in one semester.",
+                     RegistrationArgs, self._get_registration),
+                Tool("register_sections", "Register the student for all sections of a plan. Use it only if the student "
+                     "asked to be registered. The same plan must have passed validate_plan first. The application asks "
+                     "the student for approval.", PlanArgs, self._register_sections, confirm=self._confirm_registration),
+            ]
         self._tools = {tool.name: tool for tool in tools}
 
     def definitions(self) -> list[dict]:
@@ -127,7 +162,14 @@ class Toolbox:
                 f"{'.'.join(str(p) for p in err['loc']) or 'arguments'}: {err['msg']}" for err in e.errors()
             )
             raise ToolError("invalid_arguments", f"{name}: {details}") from e
-        return tool.run(args)
+        try:
+            if tool.confirm is not None:
+                summary = tool.confirm(args)
+                if self._approve(summary) is not True:
+                    raise ToolError("approval_declined", "The student did not approve this action")
+            return tool.run(args)
+        except sqlite3.Error as e:
+            raise ToolError("unavailable", f"The registration system is not available: {e}") from e
 
     def _get_student_record(self, args: StudentArgs) -> dict:
         student = self._student(args.student_id)
@@ -187,7 +229,7 @@ class Toolbox:
                     "end": s["end"],
                     "seats_left": s["capacity"] - s["enrolled"],
                 }
-                for s in self._ds.sections.values()
+                for s in map(self._with_live_seats, self._ds.sections.values())
                 if s["course"] == args.course_code and s["semester"] == args.semester
             ],
         }
@@ -203,7 +245,41 @@ class Toolbox:
 
     def _validate_plan(self, args: PlanArgs) -> dict:
         student = self._student(args.student_id)
-        return check_plan(self._ds, student, args.semester, self._sections(args.section_ids), self._constraints)
+        result = check_plan(self._ds, student, args.semester, self._sections(args.section_ids), self._constraints)
+        if result["ok"]:
+            self._validated.add((args.semester, frozenset(args.section_ids)))
+        return result
+
+    def _get_registration(self, args: RegistrationArgs) -> dict:
+        self._student(args.student_id)
+        return {"semester": args.semester, "section_ids": self._store.sections(args.student_id, args.semester)}
+
+    def _confirm_registration(self, args: PlanArgs) -> str:
+        student = self._student(args.student_id)
+        sections = self._sections(args.section_ids)
+        if (args.semester, frozenset(args.section_ids)) not in self._validated:
+            raise ToolError("not_validated", "Call validate_plan for exactly these sections first")
+        if self._store.sections(args.student_id, args.semester):
+            raise ToolError("already_registered", f"Already registered for {args.semester}")
+        lines = [f"Register {student['name']} ({student['id']}) for {args.semester}:"]
+        for s in sections:
+            course = self._ds.courses[s["course"]]
+            lines.append(f"  {s['id']}  {course['title']}, {course['credits']} credits, "
+                         f"{'/'.join(s['days'])} {s['start']}-{s['end']}")
+        lines.append(f"Total: {sum(self._ds.courses[s['course']]['credits'] for s in sections)} credits")
+        return "\n".join(lines)
+
+    def _register_sections(self, args: PlanArgs) -> dict:
+        # The store adds its own registrations to the enrolled numbers, so it gets the timetable records.
+        sections = [self._ds.sections[s] for s in args.section_ids]
+        try:
+            self._store.register(args.student_id, args.semester, sections)
+        except RegistrationError as e:
+            raise ToolError(e.code, str(e)) from e
+        saved = self._store.sections(args.student_id, args.semester)
+        if set(saved) != set(args.section_ids):
+            raise ToolError("not_verified", "The registration could not be confirmed")
+        return {"semester": args.semester, "registered": saved, "verified": True}
 
     def _student(self, student_id: str) -> dict:
         # The same answer for another student and for an id that does not exist.
@@ -221,4 +297,10 @@ class Toolbox:
             raise ToolError("not_found", f"Unknown sections: {', '.join(unknown)}")
         if len(set(section_ids)) != len(section_ids):
             raise ToolError("invalid_arguments", "section_ids must not repeat a section")
-        return [self._ds.sections[s] for s in section_ids]
+        return [self._with_live_seats(self._ds.sections[s]) for s in section_ids]
+
+    def _with_live_seats(self, section: dict) -> dict:
+        """The section with the registrations of this store added to the enrolled students."""
+        if self._store is None:
+            return section
+        return {**section, "enrolled": section["enrolled"] + self._store.seats_taken(section["id"])}

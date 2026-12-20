@@ -13,11 +13,21 @@ import sys
 from datetime import datetime
 
 from .agent import run_agent
-from .config import RUNS_DIR, load_env
+from .config import REGISTRATIONS_DB, RUNS_DIR, load_env
 from .data import DataError, load_dataset
 from .llm import AnthropicClient, LLMError
+from .registration import RegistrationStore
 from .tools import Toolbox, ToolError
 from .trace import Trace
+
+
+def ask_for_approval(summary: str) -> bool:
+    """Show the action and accept only an explicit yes. No input (a closed stdin) means no."""
+    print(f"\n--- Approval needed ---\n{summary}")
+    try:
+        return input("Register? Type yes or no: ").strip().lower() == "yes"
+    except EOFError:
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,9 +75,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     trace = Trace(RUNS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}-{args.student}.jsonl")
-    result = run_agent(args.goal, args.student, dataset, llm, trace=trace)
+    result = run_agent(args.goal, args.student, dataset, llm, trace=trace,
+                       store=RegistrationStore(REGISTRATIONS_DB), approve=ask_for_approval)
     print(result.answer)
-    print(f"\n[status: {result.status}, stop reason: {result.stop_reason}, steps: {result.state.steps}, "
+    # From the state, not from the model's text.
+    print(f"\nRegistered in this run: {', '.join(result.state.registered) or 'nothing'}")
+    print(f"[status: {result.status}, stop reason: {result.stop_reason}, steps: {result.state.steps}, "
           f"tool calls: {result.state.tool_calls}, trace: {trace.path.relative_to(RUNS_DIR.parent)}]")
     return {"completed": 0, "unverified": 3, "partial": 3}.get(result.status, 1)
 

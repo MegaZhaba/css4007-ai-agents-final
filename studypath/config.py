@@ -26,6 +26,7 @@ MAX_TOOL_CALLS = 30   # tool calls in one run
 MAX_TOOL_ERRORS = 3   # failed tool calls in a row
 
 RUNS_DIR = PROJECT_ROOT / "runs"
+REGISTRATIONS_DB = PROJECT_ROOT / "state" / "registrations.db"
 
 
 def load_env(path: Path | None = None) -> None:

@@ -3,7 +3,7 @@
 ## Fork URL and Final Commit Hash
 
 - Fork: https://github.com/MegaZhaba/css4007-ai-agents-final
-- Code version that was evaluated and that this report describes: `11905c4`. Later commits change only reports and evaluation files.
+- Final code: `87d4d2c`. The evaluation with the real model used `11905c4`. The only code change after it is the answer for a student who is already registered, which does not affect the scenarios.
 - A commit cannot contain its own hash, so the hash of the last commit is submitted together with the link.
 
 ## Demonstrated Level and Functionality
@@ -21,7 +21,7 @@
 | Limits and stop conditions | `studypath/config.py`: 15 steps, 30 tool calls, 3 errors in a row, 2 replans. Every stop has a `stop_reason` |
 | Execution trace | `studypath/trace.py`, example in `evaluation/traces/` |
 | Guardrails | See the section on guardrails below |
-| At least twelve tests | 218 automated tests |
+| At least twelve tests | 220 automated tests |
 | Complete autonomous workflow | `evaluation/traces/register-yes.jsonl`, with a real model |
 | Research paper | SPILLWAY, `reports/paper-selection.md` |
 
@@ -65,7 +65,7 @@ Goal ──► constraint extraction (model → JSON, checked in code)
 
 ## Evaluation Results and Limitations
 
-**Automated tests:** 218 passed (`evaluation/test-results.txt`). They use a fake model and need no network.
+**Automated tests:** 220 passed (`evaluation/test-results.txt`). They use a fake model and need no network.
 
 **Runs with the real model** (`qwen3:8b`, temperature 0, one run for each scenario, checks in code in `evaluation/evaluate.py`):
 
@@ -158,7 +158,7 @@ finish  completed / registered, 7 steps, 5 tool calls
 
 ## Research Paper and Presentation (A)
 
-Woosang Lim, Yeseul Chang, Jaewoo Lee: *SPILLWAY: Separating Target Admission from Sanitization to Defend Tool-Using Agents against Prompt Injection*, [arXiv:2611.07222](https://arxiv.org/abs/2611.07222), first released on 4 November 2026. The selection and the summary are in `reports/paper-selection.md`. The presentation explains Algorithm 1, Table II and Table III.
+Woosang Lim, Yeseul Chang, Jaewoo Lee: *SPILLWAY: Separating Target Admission from Sanitization to Defend Tool-Using Agents against Prompt Injection*, [arXiv:2611.07222](https://arxiv.org/abs/2611.07222), first released on 4 November 2026. The selection and the summary are in `reports/paper-selection.md`. The slides are in `reports/spillway-slides.pdf`. The presentation explains Algorithm 1, Table II and Table III.
 
 StudyPath uses the same principle in a simpler form: code, not the model, decides if an action with consequences can happen. It does not implement the sanitizer, the judge or the identity index of the paper.
 

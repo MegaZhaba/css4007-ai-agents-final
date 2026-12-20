@@ -138,9 +138,21 @@ def run_agent(
         state.errors.append(str(e))
         return finish("failed", "unknown_student", str(e))
 
+    semester = state.constraints.semester or PLAN_SEMESTER
+    if can_register:
+        # A student registers once for a semester, so a second request can be answered without the model.
+        try:
+            existing = toolbox.invoke("get_registration", {"student_id": student_id, "semester": semester})["section_ids"]
+        except ToolError as e:
+            state.errors.append(str(e))
+            return finish("failed", "registration_unavailable", str(e))
+        if existing:
+            return finish("partial", "already_registered",
+                          f"You are already registered for {semester}: {', '.join(existing)}. Nothing changed.")
+
     system = SYSTEM_PROMPT.format(
         student_id=student_id,
-        semester=state.constraints.semester or PLAN_SEMESTER,
+        semester=semester,
         constraints=json.dumps(state.constraints.to_dict(), indent=2),
     )
     messages: list[dict] = [{"role": "user", "content": goal}]

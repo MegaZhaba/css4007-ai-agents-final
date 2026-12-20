@@ -214,6 +214,29 @@ def test_model_gets_no_write_tool_if_the_student_did_not_ask(dataset, store):
     assert (result.status, result.stop_reason) == ("completed", "plan_validated")
 
 
+def test_student_who_is_already_registered_gets_a_true_answer(dataset, store):
+    store.register("s1001", SPRING, [dataset.sections[s] for s in GOOD_PLAN])
+    person = Person(True)
+    llm = ScriptedLLM(constraints_answer())  # only the extraction, the tool loop must not start
+
+    result = run_agent(GOAL, "s1001", dataset, llm, store=store, approve=person)
+
+    assert (result.status, result.stop_reason) == ("partial", "already_registered")
+    assert "already registered" in result.answer and all(s in result.answer for s in GOOD_PLAN)
+    assert person.asked == [] and store.sections("s1001", SPRING) == sorted(GOOD_PLAN)
+
+
+def test_registration_system_failure_before_the_loop(dataset, store, monkeypatch):
+    def broken(*args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "sections", broken)
+
+    result = run_agent(GOAL, "s1001", dataset, ScriptedLLM(constraints_answer()), store=store, approve=Person(True))
+
+    assert (result.status, result.stop_reason) == ("failed", "registration_unavailable")
+
+
 def test_agent_is_reminded_of_a_forgotten_registration(dataset, store):
     llm = ScriptedLLM(constraints_answer(wants_registration=True), call("validate_plan", PLAN_ARGS),
                       "Here is your plan. Shall I register you?", call("register_sections", PLAN_ARGS), "Registered.")
